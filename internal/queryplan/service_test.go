@@ -600,6 +600,133 @@ func TestServiceAskSpanAndErrorsExcludePrivatePlannerValues(t *testing.T) {
 	}
 }
 
+func TestServiceAskCannotPlanSpanRecordsBoundedReason(t *testing.T) {
+	tests := []struct {
+		name   string
+		reason string
+	}{
+		{name: "ambiguous question", reason: "ambiguous-question"},
+		{name: "unsupported question", reason: "unsupported-question"},
+		{name: "insufficient temporal detail", reason: "insufficient-temporal-detail"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			exporter := tracetest.NewInMemoryExporter()
+			provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+			t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+			output := strings.Replace(cannotPlanProposal, "ambiguous-question", test.reason, 1)
+			service := validService(modelFunc(func(context.Context, ModelRequest) (ModelResponse, error) {
+				return syntheticModelResponse([]byte(output)), nil
+			}), executorFunc(func(context.Context, query.Request) (query.Result, error) {
+				t.Fatal("executor was called after cannot-plan proposal")
+				return query.Result{}, nil
+			}))
+			service.Tracer = provider.Tracer("test")
+
+			if _, err := service.Ask(context.Background(), serviceInput()); err == nil {
+				t.Fatal("Ask() error = nil")
+			}
+			spans := exporter.GetSpans()
+			if len(spans) != 1 {
+				t.Fatalf("spans = %d, want 1", len(spans))
+			}
+			attributes := map[string]string{}
+			for _, value := range spans[0].Attributes {
+				attributes[string(value.Key)] = value.Value.AsString()
+			}
+			if attributes["stacks.query.plan.outcome"] != "cannot-plan" {
+				t.Fatalf("planner outcome = %q, want cannot-plan", attributes["stacks.query.plan.outcome"])
+			}
+			if attributes["stacks.query.plan.reason"] != test.reason {
+				t.Fatalf("planner reason = %q, want %q", attributes["stacks.query.plan.reason"], test.reason)
+			}
+		})
+	}
+}
+
+func TestServiceAskSpanClassifiesOtherOutcomesWithoutReason(t *testing.T) {
+	request, err := composeRequest([]byte(executablePointProposal), []identity.EntityID{"entity-atlas-001"}, plannerLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name        string
+		model       modelFunc
+		executor    executorFunc
+		wantOutcome string
+	}{
+		{
+			name: "success",
+			model: func(context.Context, ModelRequest) (ModelResponse, error) {
+				return syntheticModelResponse([]byte(executablePointProposal)), nil
+			},
+			executor: func(context.Context, query.Request) (query.Result, error) {
+				return syntheticPointResult(t, request), nil
+			},
+			wantOutcome: "success",
+		},
+		{
+			name: "canceled",
+			model: func(context.Context, ModelRequest) (ModelResponse, error) {
+				return ModelResponse{}, context.Canceled
+			},
+			wantOutcome: "canceled",
+		},
+		{
+			name: "deadline exceeded",
+			model: func(context.Context, ModelRequest) (ModelResponse, error) {
+				return ModelResponse{}, context.DeadlineExceeded
+			},
+			wantOutcome: "deadline-exceeded",
+		},
+		{
+			name: "failed",
+			model: func(context.Context, ModelRequest) (ModelResponse, error) {
+				return ModelResponse{}, errors.New("bounded provider failure")
+			},
+			wantOutcome: "failed",
+		},
+		{
+			name: "unapproved cannot-plan reason",
+			model: func(context.Context, ModelRequest) (ModelResponse, error) {
+				return ModelResponse{}, CannotPlanError{Reason: "private-unbounded-marker"}
+			},
+			wantOutcome: "failed",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			exporter := tracetest.NewInMemoryExporter()
+			provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+			t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+			service := validService(test.model, test.executor)
+			service.Tracer = provider.Tracer("test")
+
+			_, resultErr := service.Ask(context.Background(), serviceInput())
+			if test.wantOutcome == "success" && resultErr != nil {
+				t.Fatalf("Ask() error = %v", resultErr)
+			}
+			if test.wantOutcome != "success" && resultErr == nil {
+				t.Fatal("Ask() error = nil")
+			}
+			spans := exporter.GetSpans()
+			if len(spans) != 1 {
+				t.Fatalf("spans = %d, want 1", len(spans))
+			}
+			attributes := map[string]string{}
+			for _, value := range spans[0].Attributes {
+				attributes[string(value.Key)] = value.Value.AsString()
+			}
+			if attributes["stacks.query.plan.outcome"] != test.wantOutcome {
+				t.Fatalf("planner outcome = %q, want %q", attributes["stacks.query.plan.outcome"], test.wantOutcome)
+			}
+			if reason, exists := attributes["stacks.query.plan.reason"]; exists {
+				t.Fatalf("planner reason = %q, want absent", reason)
+			}
+		})
+	}
+}
+
 func TestServiceAskSuccessfulSpanIsExplicitlyOK(t *testing.T) {
 	exporter := tracetest.NewInMemoryExporter()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))

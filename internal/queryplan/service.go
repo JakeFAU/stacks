@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
@@ -20,6 +21,13 @@ const (
 	minimumPlannerTimeout = time.Second
 	maximumPlannerTimeout = 5 * time.Minute
 	plannerSpanName       = "stacks.query.plan"
+	plannerOutcomeKey     = "stacks.query.plan.outcome"
+	plannerReasonKey      = "stacks.query.plan.reason"
+	plannerSuccess        = "success"
+	plannerCannotPlan     = "cannot-plan"
+	plannerCanceled       = "canceled"
+	plannerDeadline       = "deadline-exceeded"
+	plannerFailed         = "failed"
 )
 
 var errQueryPlannerTelemetry = errors.New("temporal query planning failed")
@@ -72,6 +80,12 @@ func (service Service) Ask(ctx context.Context, input Input) (execution Executio
 	}
 	spanContext, span := tracer.Start(ctx, plannerSpanName)
 	defer func() {
+		outcome, reason := plannerSpanOutcome(resultErr)
+		attributes := []attribute.KeyValue{attribute.String(plannerOutcomeKey, outcome)}
+		if reason != "" {
+			attributes = append(attributes, attribute.String(plannerReasonKey, reason))
+		}
+		span.SetAttributes(attributes...)
 		if resultErr != nil {
 			observability.FinishSpan(span, errQueryPlannerTelemetry)
 			return
@@ -162,4 +176,25 @@ func canonicalContextError(ctx context.Context, err error) error {
 		return context.DeadlineExceeded
 	}
 	return nil
+}
+
+func plannerSpanOutcome(err error) (string, string) {
+	if err == nil {
+		return plannerSuccess, ""
+	}
+	var cannotPlan CannotPlanError
+	if errors.As(err, &cannotPlan) {
+		switch cannotPlan.Reason {
+		case CannotPlanAmbiguous, CannotPlanUnsupported, CannotPlanInsufficientTemporalDetail:
+			return plannerCannotPlan, string(cannotPlan.Reason)
+		}
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return plannerCanceled, ""
+	case errors.Is(err, context.DeadlineExceeded):
+		return plannerDeadline, ""
+	default:
+		return plannerFailed, ""
+	}
 }
