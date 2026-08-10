@@ -1082,6 +1082,58 @@ func TestGenerateRetriesLiveContextTransportAndRequestTimeouts(t *testing.T) {
 	}
 }
 
+func TestGeneratePreservesProviderContextIdentityAfterRetriesStop(t *testing.T) {
+	tests := map[string]struct {
+		providerErr  error
+		want         error
+		wantAttempts int
+		outcome      string
+	}{
+		"deadline exhausted": {
+			providerErr:  fmt.Errorf("%s: %w", testPrivateOutput, context.DeadlineExceeded),
+			want:         context.DeadlineExceeded,
+			wantAttempts: 2,
+			outcome:      OutcomeTimeout,
+		},
+		"cancellation terminal": {
+			providerErr:  fmt.Errorf("%s: %w", testPrivateOutput, context.Canceled),
+			want:         context.Canceled,
+			wantAttempts: 1,
+			outcome:      OutcomeCanceled,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			errorsByAttempt := make([]error, test.wantAttempts)
+			for index := range errorsByAttempt {
+				errorsByAttempt[index] = test.providerErr
+			}
+			recorder := &recordingInvocationRecorder{}
+			api := &fakeConverseAPI{errors: errorsByAttempt}
+			client := newTestClient(t, api, recorder, 2)
+
+			_, err := client.Generate(context.Background(), validRequest())
+			if !errors.Is(err, ErrInvocation) || !errors.Is(err, test.want) {
+				t.Fatalf("Generate() error = %v, want invocation wrapping %v", err, test.want)
+			}
+			if test.want == context.Canceled && errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Generate() error = %v, want cancellation without deadline", err)
+			}
+			if len(api.inputs) != test.wantAttempts {
+				t.Fatalf("Converse calls = %d, want %d", len(api.inputs), test.wantAttempts)
+			}
+			if len(recorder.observations) != 1 || recorder.observations[0].Outcome != test.outcome ||
+				recorder.observations[0].Attempts != test.wantAttempts {
+				t.Fatalf("telemetry = %+v, want outcome=%s attempts=%d",
+					recorder.observations, test.outcome, test.wantAttempts)
+			}
+			if strings.Contains(err.Error(), testPrivateInput) || strings.Contains(err.Error(), testPrivateOutput) {
+				t.Fatalf("Generate() error leaked private/provider marker: %v", err)
+			}
+		})
+	}
+}
+
 func TestGenerateNeverRetriesExpiredCallerDeadline(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	api := &fakeConverseAPI{call: func() error {
