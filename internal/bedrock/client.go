@@ -564,6 +564,12 @@ func outcomeForError(err error) string {
 }
 
 func boundedInvocationError(err error, outcome string) error {
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("%w: %w", ErrInvocation, context.Canceled)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %w", ErrInvocation, context.DeadlineExceeded)
+	}
 	if errors.Is(err, extract.ErrAuthentication) {
 		return fmt.Errorf("%w: %w", ErrInvocation, extract.ErrAuthentication)
 	}
