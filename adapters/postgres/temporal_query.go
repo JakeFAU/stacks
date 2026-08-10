@@ -2063,7 +2063,10 @@ func buildTemporalEvidenceProjections(
 			role != observation.EvidenceContradicting {
 			return nil, ErrConflict
 		}
-		section, exists := temporalDocumentSection(document, span.SectionID())
+		section, exists := temporalDocumentSection(
+			sectionsByVersion[raw.documentVersionID],
+			span.SectionID(),
+		)
 		if !exists {
 			return nil, ErrConflict
 		}
@@ -2189,10 +2192,10 @@ func temporalRawDocumentMatches(
 }
 
 func temporalDocumentSection(
-	document evidence.DocumentVersion,
+	sections []evidence.Section,
 	sectionID string,
 ) (evidence.Section, bool) {
-	for _, section := range document.Sections() {
+	for _, section := range sections {
 		if section.ID() == sectionID {
 			return section, true
 		}

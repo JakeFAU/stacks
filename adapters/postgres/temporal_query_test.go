@@ -31,6 +31,60 @@ const (
 
 var temporalTestRecordedAt = time.Date(2026, time.July, 26, 12, 0, 0, 0, time.UTC)
 
+var temporalBenchmarkSection evidence.Section
+
+func BenchmarkTemporalDocumentSection(b *testing.B) {
+	sections := make([]evidence.Section, 64)
+	for index := range sections {
+		section, err := evidence.NewSection(evidence.SectionInput{
+			ID:    fmt.Sprintf("section:synthetic/%02d", index),
+			Title: fmt.Sprintf("Synthetic Section %02d", index),
+			Path:  []string{"Synthetic Document", fmt.Sprintf("Synthetic Section %02d", index)},
+			Order: index,
+			Role:  "body",
+			Text:  "synthetic quote plus context",
+		})
+		if err != nil {
+			b.Fatalf("evidence.NewSection() error = %v", err)
+		}
+		sections[index] = section
+	}
+	targetID := sections[len(sections)-1].ID()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	var found bool
+	for b.Loop() {
+		temporalBenchmarkSection, found = temporalDocumentSection(sections, targetID)
+	}
+	if !found {
+		b.Fatal("temporalDocumentSection() did not find the target section")
+	}
+}
+
+func TestTemporalDocumentSectionDoesNotAllocate(t *testing.T) {
+	section, err := evidence.NewSection(evidence.SectionInput{
+		ID: "section:synthetic/target", Title: "Synthetic Target",
+		Path: []string{"Synthetic Document", "Synthetic Target"},
+		Role: "body", Text: "synthetic quote",
+	})
+	if err != nil {
+		t.Fatalf("evidence.NewSection() error = %v", err)
+	}
+	sections := []evidence.Section{section}
+	var got evidence.Section
+	var found bool
+	allocations := testing.AllocsPerRun(100, func() {
+		got, found = temporalDocumentSection(sections, section.ID())
+	})
+	if !found || got.ID() != section.ID() {
+		t.Fatalf("temporalDocumentSection() = (%q, %v), want target section", got.ID(), found)
+	}
+	if allocations != 0 {
+		t.Fatalf("temporalDocumentSection() allocations = %v, want 0", allocations)
+	}
+}
+
 func TestTemporalQuerySnapshotRequiresNormalizedBoundedSelection(t *testing.T) {
 	window := mustTemporalTestWindow(t)
 	base := TemporalQuerySelection{
